@@ -16,12 +16,28 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 
 import { canonicalize } from "./jcs.mjs";
-import { KEYS_SCHEMA, checkSignatures, opensslKeyFiles, signMessage } from "./report.mjs";
+import { KEYS_SCHEMA, checkSignatures, notOkReasons, opensslKeyFiles, publishedKey, signMessage } from "./report.mjs";
 
 export const RELEASE_SCHEMA = "qshield/collector-release/v1";
 export const RELEASE_PREFIX = "qshield-collector-release-v1:";
 export const RELEASE_ARTIFACT = "qshield.tar";
 export const RELEASE_FILE = "release.json";
+
+/** The products a release statement can name. Each has its own schema and its own signing prefix, so a signature
+ *  made for one product's file can never be passed off as the other's. The front door (frontdoor/, deploy/FRONTDOOR.md)
+ *  is signed exactly as the collector is; only these three strings differ. */
+export const PRODUCTS = {
+  collector: { schema: RELEASE_SCHEMA, prefix: RELEASE_PREFIX, artifact: RELEASE_ARTIFACT },
+  frontdoor: { schema: "qshield/frontdoor-release/v1", prefix: "qshield-frontdoor-release-v1:", artifact: "qshield-frontdoor.tar" },
+  // The migration agent (agent/, deploy/AGENT.md). Its key here is "migrator": the web app's /api/agent/... paths belong
+  // to the running agents themselves, so the download lives under /api/migrator.
+  migrator: { schema: "qshield/agent-release/v1", prefix: "qshield-agent-release-v1:", artifact: "qshield-agent.tar" },
+};
+
+/** The product a statement is for, by its schema and file name together; null when they don't name one. */
+export function productOf(statement) {
+  return Object.values(PRODUCTS).find((p) => p.schema === statement?.schema && p.artifact === statement?.artifact) ?? null;
+}
 
 /** What each field must look like: the publish run's own values (collector.yml outputs). */
 const FIELDS = {
@@ -40,12 +56,13 @@ export function releaseProblem(fields) {
 }
 
 /** The statement, unsigned. Throws on a field the publish run could not have produced. */
-export function buildRelease({ version, sha256: hash, sourceCommit, imageId, signedAt }) {
+export function buildRelease({ version, sha256: hash, sourceCommit, imageId, signedAt, product = "collector" }) {
   const fields = { version, sha256: hash, source_commit: sourceCommit, image_id: imageId };
   const problem = releaseProblem(fields);
   if (problem) throw new Error(problem);
+  if (!Object.hasOwn(PRODUCTS, product)) throw new Error(`No such product: ${product}`);
   return {
-    schema: RELEASE_SCHEMA, artifact: RELEASE_ARTIFACT, ...fields,
+    schema: PRODUCTS[product].schema, artifact: PRODUCTS[product].artifact, ...fields,
     signed_at: signedAt ?? new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
   };
 }
@@ -56,10 +73,12 @@ export function releaseText(statement) {
   return canonicalize(body);
 }
 
-/** The digest and the exact bytes both keys sign. */
+/** The digest and the exact bytes both keys sign: the statement's own product prefix + digest. A statement that
+ *  names no known product gets the collector's prefix, and verifyRelease then refuses it by its schema. */
 export function releaseMessage(statement) {
   const digest = bytesToHex(sha256(new TextEncoder().encode(releaseText(statement))));
-  return { digest, message: new TextEncoder().encode(RELEASE_PREFIX + digest) };
+  const prefix = (productOf(statement) ?? PRODUCTS.collector).prefix;
+  return { digest, message: new TextEncoder().encode(prefix + digest) };
 }
 
 /** Sign a statement with both keys of a key file (CSPRNG randomness for ML-DSA; nothing else is recorded). */
@@ -71,10 +90,10 @@ export function signRelease(statement, keyFile) {
 /** Every required signature checked against the published keys, never keys carried in the statement. */
 export function verifyRelease(signed, published) {
   const { digest, message } = releaseMessage(signed);
-  const { problems, results } = checkSignatures(signed?.signatures, message, published, "this release");
+  const { problems, results } = checkSignatures(signed?.signatures, message, published, "this release", { signedAt: signed?.signed_at, digest, kind: "release" });
   const fieldProblem = releaseProblem(signed);
   if (fieldProblem) problems.push(fieldProblem);
-  const schemaOk = signed?.schema === RELEASE_SCHEMA && signed?.artifact === RELEASE_ARTIFACT && published.schema === KEYS_SCHEMA;
+  const schemaOk = productOf(signed) !== null && published.schema === KEYS_SCHEMA;
   return { ok: schemaOk && problems.length === 0 && results.every((r) => r.ok), schema_ok: schemaOk, problems, digest, results };
 }
 
@@ -85,9 +104,14 @@ export function verifyRelease(signed, published) {
  *  the ids published at epochcoreqcs.com/qshield-keys, not with any id this app shows. */
 export function releaseBundle(signed, published) {
   const { digest } = releaseMessage(signed);
+  const { prefix, artifact } = productOf(signed) ?? PRODUCTS.collector;
   const { files, commands } = opensslKeyFiles(signed.signatures, published);
+  // OpenSSL checks the signatures and nothing else, so the files are made only for a statement that also passes what
+  // the key list says about its keys (report.mjs opensslBundle does the same for a report).
+  const v = verifyRelease(signed, published);
+  if (!v.ok) throw new Error(`cannot export: this release does not verify against the key list (${notOkReasons(v)})`);
   const keyIds = signed.signatures.map((s) => {
-    const raw = published.keys.find((k) => k.alg === s.alg && k.key_id === s.key_id).public_b64;
+    const raw = publishedKey(published, s.alg, s.key_id).key.public_b64;
     const n = Buffer.from(raw, "base64").length;
     return { alg: s.alg, key_id: s.key_id, command: `tail -c ${n} ${s.alg.toLowerCase()}.pub.der | openssl dgst -sha256 -r | cut -c 1-16 | tr a-f A-F` };
   });
@@ -95,9 +119,9 @@ export function releaseBundle(signed, published) {
     key_ids: keyIds,
     digest,
     files: { [RELEASE_FILE]: new TextEncoder().encode(releaseText(signed)), ...files },
-    hash_file: `openssl dgst -sha256 ${RELEASE_ARTIFACT}`,
+    hash_file: `openssl dgst -sha256 ${artifact}`,
     hash_statement: `openssl dgst -sha256 ${RELEASE_FILE}`,
-    make_message: `printf '${RELEASE_PREFIX}%s' "$(openssl dgst -sha256 -r ${RELEASE_FILE} | cut -d ' ' -f 1)" > message.bin`,
+    make_message: `printf '${prefix}%s' "$(openssl dgst -sha256 -r ${RELEASE_FILE} | cut -d ' ' -f 1)" > message.bin`,
     verify: commands,
   };
 }

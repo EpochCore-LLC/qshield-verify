@@ -10,7 +10,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
-import { buildReport, generateKeyFile, publicKeys, signReport } from "../src/report.mjs";
+import { buildReport, generateKeyFile, publicKeys, signReport, stampSignatures } from "../src/report.mjs";
+import { available, testAuthority } from "./tsa.mjs";
 
 const CLI = fileURLToPath(new URL("../src/cli.mjs", import.meta.url));
 const RELEASE = fileURLToPath(new URL("./fixtures/release-v0.2.0.json", import.meta.url));
@@ -29,8 +30,9 @@ function signedReport() {
   const files = { dir, report: join(dir, "report.json"), keys: join(dir, "keys.json") };
   writeFileSync(files.report, JSON.stringify(report));
   writeFileSync(files.keys, JSON.stringify(publicKeys(keyFile)));
-  return { ...files, data: report };
+  return { ...files, data: report, published: publicKeys(keyFile) };
 }
+const publicKeysOf = (r) => structuredClone(r.published);
 
 test("verify: a signed report checks out against its published keys (exit 0); a changed one doesn't (exit 1)", () => {
   const r = signedReport();
@@ -86,6 +88,73 @@ test("export-openssl writes message.bin, the keys, the signatures and VERIFY.txt
     assert.ok(existsSync(join(out, f)), f);
   }
   assert.equal(readFileSync(join(out, "message.bin"), "utf8"), `qshield-proof-report-v1:${res.out.digest}`);
+});
+
+test("a report whose signatures carry timestamps: verify gives each one's time and signer; export-openssl writes the tokens, and OpenSSL checks them",
+  { skip: !available && "the openssl command isn't here" }, async (t) => {
+    const tsa = testAuthority();                              // an authority made for this test; its replies are signed by `openssl ts`
+    t.after(tsa.close);
+    const r = signedReport();
+    const published = { ...publicKeysOf(r), timestamp_authorities: [{ name: "Test TSA", url: "https://tsa.example/stamp", root_b64: tsa.root_b64 }] };
+    writeFileSync(r.keys, JSON.stringify(published));
+    writeFileSync(r.report, JSON.stringify(await stampSignatures(r.data, published, { fetcher: tsa.fetcher })));
+    const ok = run("verify", r.report, "--keys", r.keys);
+    assert.equal(ok.code, 0);
+    for (const x of ok.out.results) {
+      assert.equal(x.stamped_by, "Test Timestamp Authority");
+      assert.match(x.stamped_at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+    }
+    const out = join(r.dir, "openssl");
+    const res = run("export-openssl", r.report, "--dir", out, "--keys", r.keys);
+    assert.equal(res.code, 0);
+    for (const f of ["ed25519.tsr", "ml-dsa-87.tsr", "tsa-roots.pem"]) assert.ok(existsSync(join(out, f)), f);
+    const stampCommands = res.out.commands.filter((c) => c.startsWith("openssl ts "));
+    assert.equal(stampCommands.length, 2);
+    for (const command of stampCommands) {
+      const o = spawnSync("openssl", command.split(" ").slice(1), { cwd: out, encoding: "utf8" });
+      assert.match(o.stdout + o.stderr, /Verification: OK/, command);
+    }
+    assert.match(readFileSync(join(out, "VERIFY.txt"), "utf8"), /Each signature also carries a timestamp \(RFC 3161\)/);
+    // The same report against a key list from before the authority was named: the signatures are still the keys', and
+    // each result says why its timestamp counts for nothing there.
+    writeFileSync(r.keys, JSON.stringify(publicKeysOf(r)));
+    const plain = run("verify", r.report, "--keys", r.keys);
+    assert.equal(plain.code, 0);
+    assert.ok(plain.out.results.every((x) => x.stamp_problem === "no timestamp authority is trusted in the key list" && x.stamped_at === undefined));
+    // A key the list says stamps everything, and a report whose tokens were cut off: it fails.
+    writeFileSync(r.keys, JSON.stringify({ ...published, keys: published.keys.map((k) => ({ ...k, stamps_from: "2026-11-01T00:00:00Z" })) }));
+    assert.equal(run("verify", r.report, "--keys", r.keys).code, 0);
+    writeFileSync(r.report, JSON.stringify(r.data));
+    const bare = run("verify", r.report, "--keys", r.keys);
+    assert.equal(bare.code, 1);
+    assert.ok(bare.out.results.every((x) => /carries no timestamp that checks out/.test(x.reason)));
+  });
+
+test("verify --qrng-job: the bytes a report drew, held against the job's published record", () => {
+  const dir = mkdtempSync(join(tmpdir(), "qshield-verify-"));
+  const keyFile = generateKeyFile();
+  const sha = (b) => createHash("sha256").update(b).digest("hex");
+  const job = Buffer.alloc(128, 5).map((x, i) => (x * 31 + i * 7) % 251);                   // one job's bytes: four takes
+  const report = signReport(buildReport({ engagementId: "example-2026-12-05-0002", profile: "mid_market", findings: [], audit: { verdict: "pass" }, generatedAt: "2026-12-05T12:00:00Z" }),
+    keyFile, { qrng: { bytes: new Uint8Array(job.subarray(32, 64)), job_id: "d8heronjob0000000001", backend: "ibm_fez" } });
+  // The job's record as EpochCore's storage service publishes it: written when the job is deposited.
+  const record = { job_id: "d8heronjob0000000001", backend: "ibm_fez", deposited_at: "2026-12-01T00:00:00.000Z", bytes: 128, sha256: sha(job), takes: 4, drawn_takes: 2, in_pool: true,
+    take_sha256: [0, 1, 2, 3].map((i) => sha(job.subarray(i * 32, i * 32 + 32))) };
+  const files = { report: join(dir, "report.json"), keys: join(dir, "keys.json"), job: join(dir, "job.json") };
+  writeFileSync(files.report, JSON.stringify(report));
+  writeFileSync(files.keys, JSON.stringify(publicKeys(keyFile)));
+  writeFileSync(files.job, JSON.stringify(record));
+  const good = run("verify", files.report, "--keys", files.keys, "--qrng-job", files.job);
+  assert.deepEqual([good.code, good.out.ok, good.out.qrng], [0, true, { ok: true, job_id: "d8heronjob0000000001", take: 1, deposited_at: "2026-12-01T00:00:00.000Z",
+    report_time: "2026-12-05T12:00:00Z", report_time_from: "report", problems: [], record_from: "a file" }]);
+  writeFileSync(files.job, JSON.stringify({ ...record, drawn_takes: 1 }));                    // by the record, that take is still in the pool
+  const early = run("verify", files.report, "--keys", files.keys, "--qrng-job", files.job);
+  assert.deepEqual([early.code, early.out.ok, early.out.qrng.problems], [1, true, ["by the record, that take has not left the pool"]]);
+  assert.equal("qrng" in run("verify", files.report, "--keys", files.keys).out, false);       // not asked for: not said
+  // Asked for with no file (a shell variable that wasn't set): refused, never read as "no check".
+  const empty = run("verify", files.report, "--keys", files.keys, "--qrng-job", "");
+  assert.deepEqual([empty.code, empty.out], [2, null]);
+  assert.match(empty.err, /^qshield-verify: --qrng-job was given no file, so the check it asks for could not run/);
 });
 
 test("it has no way to sign: unknown commands (sign, keygen, build) are refused", () => {

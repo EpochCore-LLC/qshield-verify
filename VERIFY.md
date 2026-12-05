@@ -104,6 +104,10 @@ EpochCore. For that, compare with the public key page at `epochcoreqcs.com/qshie
   `tail -c 32 ed25519.pub.der | openssl dgst -sha256 -r | cut -c 1-16 | tr a-f A-F`. Each must equal a key id
   published there. Don't rely on the key ids the PDF prints: a forged PDF can print any id.
 - The SHA-256 of the key file printed on page 1 must equal the SHA-256 published there.
+- OpenSSL checks the signatures and nothing else. The key file on that page also says when each key signed, and
+  whether EpochCore has since retired or revoked it. `verify` (section 4) holds a report to those rules; with OpenSSL
+  alone, read them off the page: a report dated outside its key's time, or signed by a revoked key, is not to be
+  relied on even though both OpenSSL lines succeed.
 
 Compare against the page, not against this guide: the keys change when EpochCore rotates them, and a value copied
 into a guide goes stale and would look like a failed match. The PDF does not fetch the page for you, on purpose.
@@ -124,6 +128,12 @@ node src/cli.mjs verify report.json
 `verify` prints the digest and, for each signature, `ok: true` or `ok: false`. The digest must equal the one on
 page 1 of the PDF. It exits with 0 only if both signatures check out. The same repository checks a signed collector
 release and the archive it names: `node src/cli.mjs verify-release release.json --file qshield.tar`.
+
+You can also ask EpochCore's signer whether it has a record of signing that digest, with no account, at
+https://qshield.epochcoreqcs.com/issued. That is EpochCore's own record, not a proof: the signatures are the proof.
+What it adds is the other direction. A report whose signatures check out, dated after that record began, and that
+the record doesn't have was not signed by the app's signer: either EpochCore signed it by hand outside the app, or
+someone holds a copy of its key. Tell EpochCore; it knows what it signed by hand.
 
 ## 5. What a failed report looks like
 
