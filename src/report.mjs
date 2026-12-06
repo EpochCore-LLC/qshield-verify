@@ -111,7 +111,7 @@ export function publicKeys(keyFile) {
  * ProofReport): a report of EpochCore's own scan has no such field at all, so every report built and signed before the
  * field existed canonicalizes, and verifies, exactly as it did.
  */
-export function buildReport({ engagementId, profile, findings, audit, triage = null, migrations = [], generatedAt, provenance = null, shields = [], incidents = [] }) {
+export function buildReport({ engagementId, profile, findings, audit, triage = null, migrations = [], generatedAt, provenance = null, shields = [], incidents = [], authorization = [] }) {
   if (!engagementId) throw new Error("engagementId is required");
   if (!Array.isArray(findings)) throw new Error("findings must be a list of Findings");
   if (!audit || typeof audit !== "object") throw new Error("audit is required (qshield audit findings.json)");
@@ -121,6 +121,8 @@ export function buildReport({ engagementId, profile, findings, audit, triage = n
   shields.forEach((s, i) => { const why = shieldProblem(s); if (why) throw new Error(`shields[${i}]: ${why}`); });
   if (!Array.isArray(incidents)) throw new Error("incidents must be a list");
   incidents.forEach((x, i) => { const why = incidentProblem(x); if (why) throw new Error(`incidents[${i}]: ${why}`); });
+  if (!Array.isArray(authorization)) throw new Error("authorization must be a list");
+  authorization.forEach((a, i) => { const why = authorizationProblem(a); if (why) throw new Error(`authorization[${i}]: ${why}`); });
   return {
     schema: SCHEMA,
     engagement_id: engagementId,
@@ -134,7 +136,40 @@ export function buildReport({ engagementId, profile, findings, audit, triage = n
     // Like provenance: absent unless there is one, so a report without front doors is byte for byte what it was.
     ...(shields.length === 0 ? {} : { shields }),
     ...(incidents.length === 0 ? {} : { incidents }),
+    ...(authorization.length === 0 ? {} : { authorization }),
   };
+}
+
+/** Who authorized the scan of each scanned host, and how the company proved it runs the host's domain (GUIDE.md,
+ *  ProofReport `authorization`; web/signer/src/sign.js authorizationFor). One record per host. Absent, like the fields
+ *  above, from a report of uploaded results (nothing was scanned) and from every report signed before it existed.
+ *  `consent.kind`: "own" (EpochCore's own host, from its estate file), "online" (a scan consent signed in the web app,
+ *  sealed, named by its record id) or "paper" (a signed consent an EpochCore admin entered). */
+export const AUTH_KINDS = ["own", "online", "paper"];
+export const AUTH_FIELDS = ["host", "consent", "domain_proof"];
+export const AUTH_CONSENT_FIELDS = ["kind", "text", "consent_id", "approved_by", "approved_at"];
+export const AUTH_PROOF_FIELDS = ["method", "domain", "verified_at", "checked_at"];
+
+/** Why an authorization record can't go in a report, or null. */
+export function authorizationProblem(a) {
+  const record = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  const keys = (v, want) => record(v) && Object.keys(v).sort().join() === [...want].sort().join();
+  const str = (v, max = 300) => typeof v === "string" && v.length > 0 && v.length <= max;
+  if (!keys(a, AUTH_FIELDS)) return `needs exactly ${AUTH_FIELDS.join(", ")}`;
+  if (!str(a.host, 253)) return "host must be a host name";
+  const c = a.consent;
+  if (!keys(c, AUTH_CONSENT_FIELDS)) return `consent needs exactly ${AUTH_CONSENT_FIELDS.join(", ")}`;
+  if (!AUTH_KINDS.includes(c.kind)) return `consent.kind must be one of ${AUTH_KINDS.join(", ")}`;
+  if (!str(c.text)) return "consent.text must say which consent";
+  if (c.kind === "own" ? c.consent_id !== null || c.approved_by !== null || c.approved_at !== null || a.domain_proof !== null
+    : !str(c.approved_by, 254) || !str(c.approved_at, 40) || (c.kind === "online" ? !/^sc_[0-9a-f]{24}$/.test(String(c.consent_id)) : c.consent_id !== null)) {
+    return "an own host has no record, approver, date or domain proof; an online consent names its record; every other one names who approved it and when";
+  }
+  const p = a.domain_proof;
+  if (p !== null && !(keys(p, AUTH_PROOF_FIELDS) && ["dns", "file"].includes(p.method) && str(p.domain, 253) && str(p.verified_at, 40) && str(p.checked_at, 40))) {
+    return `domain_proof must be null or exactly ${AUTH_PROOF_FIELDS.join(", ")}, with method dns or file`;
+  }
+  return null;
 }
 
 /** A canary link that was opened (web/src/canary.js; GUIDE.md, ProofReport `incidents`): the connection it was planted

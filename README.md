@@ -3,6 +3,8 @@
 Check a Q-Shield proof report, or a signed Q-Shield collector release, against EpochCore's published keys, without
 trusting EpochCore's software.
 
+Q-Shield, the scanner these reports come from: <https://epochcoreqcs.com/qshield/>.
+
 The command-line tool only **checks** signatures: it has no signing command, and this repository holds no private
 keys. A report or release that checks out against the published keys can only have been signed by whoever holds
 EpochCore's private keys, and those never leave EpochCore.
@@ -65,22 +67,23 @@ This repository is a second place the keys are published: on GitHub, not on Epoc
 |---|---|---|
 | `D72A8F9C5DE25146` | Ed25519 | reports and collector releases signed after the 2026-11-03 rotation |
 | `11055C6262215FAB` | ML-DSA-87 | reports and collector releases signed after the 2026-11-03 rotation |
-| `D4B93458E36D1F69` | Ed25519 | reports signed before the 2026-11-03 rotation |
-| `604DF4F5974F5A6B` | ML-DSA-65 | reports signed before the 2026-11-03 rotation |
+| `D4B93458E36D1F69` | Ed25519 | the two reports `KEYS.json` lists for it (before the 2026-11-03 rotation); nothing else |
+| `604DF4F5974F5A6B` | ML-DSA-65 | the two reports `KEYS.json` lists for it (before the 2026-11-03 rotation); nothing else |
 
 If the page and this repository ever disagree, trust neither until EpochCore explains why. Keys change when EpochCore
 rotates them (this list changes with them), and `--keys FILE` checks against a key file you downloaded from the page
 instead of the one in this repository.
 
 `KEYS.json` also says when each key signed. A key can carry `signs_from` (it signed nothing before), `retired_at` (it
-signed nothing after, and stays listed so earlier reports keep verifying), `stamps_from` (everything it signed from
-then on carries a timestamp, below), `signed_only` (for a key that is retired or stamps what it signs: the digests of
-everything it signed without a timestamp) and `revoked_at` (nothing it signed verifies any more). The tool holds every
-signature to them: a report dated outside its key's time fails, and so does anything signed by a revoked key. Each
-result names where the key stands today (`key_status`: `in use`, `not yet in use`, `retired` or `revoked`). A list the
-tool can't read for a key (a field that isn't what it should be, or the key named twice) verifies nothing under that
-key. A date inside a report is set by whoever signed it, so always check against the current list from the page, not
-an old copy.
+signed nothing after, and stays listed so what it signed earlier keeps verifying), `stamps_from` (everything it signed
+from then on carries a timestamp, below), `signed_only` (for a key that is retired or stamps what it signs: the
+digests of everything it signed without a timestamp; nothing else without one verifies under that key, whatever its
+date) and `revoked_at` (nothing it signed verifies any more). The tool holds every signature to them: a report dated
+outside its key's time fails, and so does anything signed by a revoked key. The pair retired on 2026-11-03 carries a
+`signed_only` list today: it verifies the two reports named there and nothing else. Each result names where the key
+stands today (`key_status`: `in use`, `not yet in use`, `retired` or `revoked`). A list the tool can't read for a key
+(a field that isn't what it should be, or the key named twice) verifies nothing under that key. A date inside a report
+is set by whoever signed it, so always check against the current list from the page, not an old copy.
 
 A key can also say what it is for: `use` is `["report"]`, `["release"]` or both, and a key without it signs both, as
 every key did at first. A release under a key for reports only fails, and a report under a key for releases only,
