@@ -1,2 +1,2 @@
-Exported from EpochCore-LLC/q-shield prove/ at commit d37d3febc8d7d3a94fd9149228c7f53278119661 by prove/scripts/export-verify.mjs.
+Exported from EpochCore-LLC/q-shield prove/ at commit 1a20b9b351c545e2de46e7a6e38d56c7516147cf by prove/scripts/export-verify.mjs.
 src/jcs.mjs, src/report.mjs, src/release.mjs and src/timestamp.mjs are unchanged copies; src/cli.mjs is prove/src/verify-cli.mjs.

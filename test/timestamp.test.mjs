@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { opensslBundle, verifyReport } from "../src/report.mjs";
+import { keyStatus, opensslBundle, timestampAuthorities, verifyReport } from "../src/report.mjs";
 import { requestStamp, rootBytes, rootSha256, timestampQuery, tokenFromReply, verifyToken } from "../src/timestamp.mjs";
 import { available, testAuthority } from "./tsa.mjs";
 
@@ -26,6 +26,25 @@ test("tokens from two real timestamp authorities verify against their pinned roo
     assert.match(v.serial, /^[0-9a-f]+$/);
   }
   assert.equal(rootSha256(digicert.root_b64), createHash("sha256").update(Buffer.from(digicert.root_b64, "base64")).digest("hex"));
+});
+
+// The published list itself (John, 2026-12-05): it names DigiCert's and Sectigo's public timestamp services, each with
+// its root pinned. The roots are held here to the real tokens in the fixture, so what is published is what vouches for
+// each authority's own signing. No key is yet held to carrying a timestamp (no stamps_from): a signature is stamped
+// when an authority answers, and one without a stamp still verifies.
+test("the published keys name DigiCert and Sectigo, and each pinned root vouches for that authority's real token and not the other's", () => {
+  const published = JSON.parse(readFileSync(new URL("../KEYS.json", import.meta.url), "utf8"));
+  const named = timestampAuthorities(published);
+  assert.deepEqual(named.map((a) => [a.name, a.url, createHash("sha256").update(a.root).digest("hex").toUpperCase()]), [
+    ["DigiCert", "http://timestamp.digicert.com", "552F7BDCF1A7AF9E6CE672017F4F12ABF77240C78E761AC203D1D9D20AC89988"],
+    ["Sectigo", "http://timestamp.sectigo.com", "E793C9B02FD8AA13E21C31228ACCB08119643B749C898964B1746D46C3D4CBD2"],
+  ]);
+  for (const [i, real] of fixture.authorities.entries()) {
+    const v = verifyToken(token(real), data, [named[i].root]);
+    assert.deepEqual([v.ok, v.time, v.authority], [true, real.time, real.authority], real.name);
+    assert.equal(verifyToken(token(real), data, [named[1 - i].root]).ok, false, `${real.name} under the other root`);
+  }
+  assert.deepEqual(published.keys.map((k) => keyStatus(k).stamps_from), [null, null, null, null]);
 });
 
 test("a real token is good only for the bytes it stamped, and only under a root that was pinned for it", () => {
@@ -73,6 +92,12 @@ test("a real report, really stamped: held to its key's dates by the authority's 
   const after = verifyReport(report, marked({ stamps_from: report.generated_at, retired_at: retiredAt, signed_only: [] }));
   assert.equal(after.ok, true);
   assert.deepEqual(after.results.map((r) => [r.key_status, r.key_retired_at]), Array(2).fill(["retired", retiredAt]));
+  // The same retired key with a closed list and no day from which it stamped everything. The authority's stamp is real
+  // and came before the key retired, and the report is still refused: it is not on the list. On the list, it verifies.
+  // (This needs no openssl, so the rule is held wherever the tests run.)
+  const closed = verifyReport(report, marked({ retired_at: retiredAt, signed_only: [] }));
+  assert.deepEqual([closed.ok, closed.results.map((r) => r.reason)], [false, Array(2).fill("this report is not among the 0 that this key signed")]);
+  assert.equal(verifyReport(report, marked({ retired_at: retiredAt, signed_only: [after.digest] })).ok, true);
   // Retired a minute before the stamp: nothing the authority saw only afterwards verifies.
   const before = verifyReport(report, marked({ retired_at: iso(Math.min(...stamped) - 60_000) }));
   assert.equal(before.ok, false);

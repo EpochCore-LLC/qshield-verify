@@ -77,8 +77,9 @@ instead of the one in this repository.
 `KEYS.json` also says when each key signed. A key can carry `signs_from` (it signed nothing before), `retired_at` (it
 signed nothing after, and stays listed so what it signed earlier keeps verifying), `stamps_from` (everything it signed
 from then on carries a timestamp, below), `signed_only` (for a key that is retired or stamps what it signs: the
-digests of everything it signed without a timestamp; nothing else without one verifies under that key, whatever its
-date) and `revoked_at` (nothing it signed verifies any more). The tool holds every signature to them: a report dated
+digests of everything it signed before `stamps_from`, or of everything it ever signed when it has none; nothing else
+verifies under that key, whatever its date, unless it carries a timestamp from `stamps_from` on) and `revoked_at`
+(nothing it signed verifies any more). The tool holds every signature to them: a report dated
 outside its key's time fails, and so does anything signed by a revoked key. The pair retired on 2026-11-03 carries a
 `signed_only` list today: it verifies the two reports named there and nothing else. Each result names where the key
 stands today (`key_status`: `in use`, `not yet in use`, `retired` or `revoked`). A list the tool can't read for a key

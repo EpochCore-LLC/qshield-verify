@@ -372,10 +372,12 @@ export const KEY_USES = ["report", "release"];
  *   retired_at       the key signed nothing after this time; it stays published so what it signed before keeps verifying
  *   stamps_from      from this time on, every signature this key makes carries a timestamp from an authority the list
  *                    pins (timestamp_authorities). A signature dated later with no timestamp fails
- *   signed_only      for a key that is retired or stamps what it signs: the digests of everything it signed that
- *                    carries no timestamp, a list that can't grow once the key is retired or stamping. Anything else
- *                    unstamped verifies under it no more, whatever date it carries (a date is set by whoever signs,
- *                    so a date alone can't stop a stolen key; a closed list or a timestamp can)
+ *   signed_only      for a key that is retired or stamps what it signs: the digests of everything it signed before
+ *                    stamps_from, or of everything it ever signed when it has no stamps_from. A list that can't grow
+ *                    once the key is retired or stamping. Nothing else verifies under the key, whatever date it
+ *                    carries, unless it carries a timestamp from stamps_from on. A timestamp from before then, or under
+ *                    a key with no stamps_from, does not stand in for the list: an authority's stamp says when a
+ *                    signature existed, not who made it, and a copied key can be stamped like any other
  *   revoked_at, revoked_reason   nothing this key signed is trusted any more
  *   use              what the key signs: ["report"], ["release"] or both. Without it, both, as every key did before
  *                    reports and releases could have keys of their own. A release under a key for reports only fails
@@ -554,8 +556,16 @@ export function checkSignatures(signatures, message, published, what = "this rep
       if (st.retired_at && stamp && timeOf(stamp.time) > timeOf(st.retired_at)) return fail(`${what} was stamped ${stamp.time}, after EpochCore retired this key (${st.retired_at})`);
       if (st.retired_at && !stamp && at > timeOf(st.retired_at)) return fail(`${what} is dated ${signedAt}, after EpochCore retired this key (${st.retired_at})`);
     }
-    if (st.signed_only && !stamp && !st.signed_only.includes(digest)) {
-      return fail(`${what} carries no timestamp, and is not among the ${st.signed_only.length} this key signed without one`);
+    // A closed list names everything the key signed before it stamped everything it signs, or everything it ever
+    // signed. A timestamp stands in for the list only from stamps_from on: one from before then, or under a key that
+    // never had to carry one, shows when the signature existed and nothing about who made it.
+    if (st.signed_only && !st.signed_only.includes(digest)) {
+      const n = st.signed_only.length;
+      if (!st.stamps_from) return fail(`${what} is not among the ${n} that this key signed`);
+      if (!stamp) return fail(`${what} carries no timestamp, and is not among the ${n} this key signed before it stamped everything`);
+      if (timeOf(stamp.time) < timeOf(st.stamps_from)) {
+        return fail(`${what} was stamped ${stamp.time}, before this key stamped everything it signs (${st.stamps_from}), and is not among the ${n} it signed before then`);
+      }
     }
     return { alg, key_id: sig.key_id, ok: true, key_status: st.status, ...(st.status === "retired" ? { key_retired_at: st.retired_at } : {}),
       ...(stamp ? { stamped_at: stamp.time, stamped_by: stamp.authority } : {}), ...(noStamp ? { stamp_problem: noStamp } : {}), reason: "valid" };
